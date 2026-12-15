@@ -1,232 +1,220 @@
-# Video Transcoding Workflow
+# ffmpeg-plan-cli
 
-[![License: Commercial](https://img.shields.io/badge/License-Commercial-red.svg)](LICENSE)
-[![Node.js 18+](https://img.shields.io/badge/Node.js-18+-green.svg)](https://nodejs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.3+-blue.svg)](https://www.typescriptlang.org/)
-[![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io/)
-[![ffmpeg](https://img.shields.io/badge/ffmpeg-Required-orange.svg)](https://ffmpeg.org/)
+Declarative FFmpeg encoding-ladder and filtergraph planner and validator.
 
-Enterprise-grade multi-resolution video transcoding with ffmpeg, supporting 360p to 4K output with quality prediction, file size estimation, chapter detection, subtitle handling, and format compatibility analysis. Delivered as an MCP server for media processing workflows.
+`ffmpeg-plan` compiles compact JSON or TOML media profiles (HLS adaptive bitrate ladders, progressive web MP4/WebM, lossless clip trims, EBU R128 loudness normalization, thumbnail contact sheets, and GIF/WebP previews) into verified, shell-escaped `ffmpeg` command pipelines. It catches broken codec/container pairings, odd YUV 4:2:0 dimensions, misaligned HLS GOP intervals, and unreasonable bitrates before you spend compute time encoding, and supports `--explain` for a flag-by-flag breakdown of every emitted argument.
 
-## Features
-
-- **Multi-Resolution Output** — 6 resolutions: 360p, 480p, 720p, 1080p, 1440p, 4K
-- **Codec Support** — H.264, H.265/HEVC, VP9, AV1 with efficiency scoring
-- **Quality Presets** — Web, mobile, archive, broadcast, and social media optimized settings
-- **Quality Prediction** — SSIM, VMAF, and PSNR estimation with letter grades
-- **File Size Estimation** — Accurate output size prediction based on duration, bitrate, and codec
-- **Chapter Detection** — Automatic scene-based chapter identification
-- **Subtitle Handling** — Subtitle track detection and extraction
-- **Format Compatibility** — Browser, device, and streaming format analysis
-- **Batch Processing** — Generate all applicable resolutions in one workflow
-- **MCP Server** — Seamless integration with media automation tools
+Pure Python 3.10+ standard library only. Zero third-party runtime dependencies.
 
 ## Architecture
 
 ```
-video-transcoding-workflow/
-├── src/
-│   ├── core.ts            # Resolution configs, quality prediction, format analysis
-│   ├── workflow.ts        # Pipeline orchestration
-│   ├── activities/
-│   │   └── index.ts       # Activity implementations (probe, transcode)
-│   ├── llm.ts             # LLM integration (if needed)
-│   ├── mcpServer.ts       # MCP tool definitions and routing
-│   └── index.ts           # Express server with SSE transport
-├── tests/
-├── Dockerfile
-└── tsconfig.json
-```
-
-### Pipeline Flow
-
-```
-┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
-│    Probe     │ →  │   Analyze    │ →  │  Transcode   │ →  │   Output     │
-│   (ffprobe)  │    │   Quality    │    │   (ffmpeg)   │    │   Files      │
-│              │    │   Predict    │    │              │    │              │
-└──────────────┘    └──────────────┘    └──────────────┘    └──────────────┘
+JSON / TOML Profile (file, stdin, or built-in preset)
+        |
+        v
++------------------+     +------------------------------------------+
+|  loader.py       | --> |  validator.py                            |
+|  JSON / TOML     |     |  - Codec/container compatibility matrix  |
+|  schema parser   |     |  - Even-dimension 4:2:0 checks (-2)      |
++------------------+     |  - HLS GOP / segment_duration alignment  |
+                         |  - BPPF bitrate, VBV, and CRF bounds     |
+                         +------------------------------------------+
+                                              |
+                                              v
+                         +------------------------------------------+
+                         |  planner.py + explainer.py               |
+                         |  - Filtergraph synthesis (split/scale/   |
+                         |    loudnorm/tile/palettegen)             |
+                         |  - POSIX / PowerShell safe quoting       |
+                         |  - Flag-by-flag explanation table        |
+                         +------------------------------------------+
+                                              |
+                                              v
+                         Verified FFmpeg command(s) / JSON / Script
 ```
 
 ## Installation
 
-### Prerequisites
-
-- Node.js 18+
-- npm
-- ffmpeg and ffprobe installed and in PATH
-
-### Setup
-
 ```bash
-# Clone the repository
-git clone <repository-url>
-cd video-transcoding-workflow
-
-# Install dependencies
-npm install
-
-# Install ffmpeg (Ubuntu/Debian)
-sudo apt-get install ffmpeg
-
-# Copy environment configuration
-cp .env.example .env
-# Edit .env with your credentials
+pip install git+https://github.com/amanhammadK/ffmpeg-plan-cli.git
 ```
 
-### Docker
+For local development:
 
 ```bash
-docker build -t video-transcoding-workflow .
-docker run -p 8080:8080 --env-file .env video-transcoding-workflow
+git clone https://github.com/amanhammadK/ffmpeg-plan-cli.git
+cd ffmpeg-plan-cli
+pip install -e .
 ```
 
-## Usage
+## Quick Start
 
-### Start the Server
+List built-in starter presets and scaffold a TOML profile:
 
 ```bash
-npm run dev
-# or
-npm start
+ffmpeg-plan presets
+ffmpeg-plan init hls-ladder --format toml --out hls.toml
 ```
 
-The server starts on port `8080` by default.
-
-### Health Check
+### Example 1: Plan a Web MP4 with `--explain`
 
 ```bash
-curl http://localhost:8080/health
+ffmpeg-plan plan --preset web-mp4 --multiline --explain
 ```
 
-### MCP Integration
+Sample output:
 
-Connect via SSE:
+```text
+Profile: web-mp4-720p (mode: web_mp4, shell: posix)
+Validation: PASS (0 error(s), 0 warning(s))
 
-- **SSE Endpoint:** `http://localhost:8080/sse`
-- **Message Endpoint:** `http://localhost:8080/message`
+Step 1: Encode web MP4 output
+Filtergraph: scale=-2:720:flags=lanczos
+ffmpeg \
+  -hide_banner \
+  -loglevel warning \
+  -y \
+  -i raw_capture.mov \
+  -vf scale=-2:720:flags=lanczos \
+  -c:v libx264 \
+  -preset medium \
+  -profile:v high \
+  -pix_fmt yuv420p \
+  -crf 21 \
+  -maxrate 3500k \
+  -bufsize 7000k \
+  -c:a aac \
+  -b:a 128k \
+  -ar 48000 \
+  -ac 2 \
+  -movflags +faststart \
+  release/video_720p.mp4
 
-## API
-
-### MCP Tools
-
-#### `transcode_video`
-
-Transcodes a video into multiple resolutions using ffmpeg.
-
-**Parameters:**
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `inputPath` | string | Yes | Path to source video file |
-| `outputDir` | string | No | Output directory (default: `output`) |
-
-**Response:**
-
-```json
-{
-  "input": "/path/to/video.mp4",
-  "meta": {
-    "width": 1920,
-    "height": 1080,
-    "codec": "h264",
-    "bitrate": 5000,
-    "duration": 120,
-    "fps": 30
-  },
-  "qualityPredictions": [
-    { "resolution": "720p", "ssimEstimate": 0.92, "vmafEstimate": 85, "qualityGrade": "Good" },
-    { "resolution": "1080p", "ssimEstimate": 0.98, "vmafEstimate": 95, "qualityGrade": "Excellent" }
-  ],
-  "sizeEstimates": [
-    { "resolution": "360p", "formatted": "12.5 MB" },
-    { "resolution": "720p", "formatted": "45.2 MB" },
-    { "resolution": "1080p", "formatted": "85.0 MB" }
-  ],
-  "recommendedSettings": {
-    "label": "Web Optimized",
-    "crf": 23,
-    "preset": "fast",
-    "audioCodec": "aac",
-    "audioBitrate": 128
-  },
-  "formatCompatibility": [
-    { "format": "MP4 (H.264/AAC)", "compatible": true, "notes": ["Native browser support"] }
-  ],
-  "potentialIssues": [],
-  "encodingTimeEstimate": "~2m",
-  "targetCount": 3
-}
+Flag breakdown:
+  FLAG                            CATEGORY      MEANING
+  ------------------------------  ------------  ----------------------------------------
+  ffmpeg                          binary        Invoke the FFmpeg media transcoding CLI.
+  -vf scale=-2:720:flags=lanczos  filter        Video filter chain: scale height to 720px with aspect-preserving even width (-2).
+  -c:v libx264                    codec         Select encoder 'libx264' for video stream.
+  -pix_fmt yuv420p                video         Convert output frames to pixel format 'yuv420p' (4:2:0 for broad playback).
+  -crf 21                         rate_control  Set Constant Rate Factor quality target to 21 (lower = higher quality).
+  -movflags +faststart            muxer         Apply MP4 muxer flags '+faststart' (moves moov atom to file start for progressive web streaming).
 ```
 
-## Resolution Profiles
+### Example 2: Declarative HLS Adaptive Bitrate Ladder (`hls.toml`)
 
-| Resolution | Height | Bitrate | Codec | CRF | Use Case |
-|------------|--------|---------|-------|-----|----------|
-| 360p | 360 | 800 kbps | H.264 | 28 | Mobile/low bandwidth |
-| 480p | 480 | 1400 kbps | H.264 | 25 | Standard definition |
-| 720p | 720 | 2800 kbps | H.264 | 22 | HD ready |
-| 1080p | 1080 | 5000 kbps | H.264 | 20 | Full HD |
-| 1440p | 1440 | 8000 kbps | H.264 | 18 | QHD |
-| 4K | 2160 | 15000 kbps | H.265 | 18 | Ultra HD |
+```toml
+name = "hls-1080p-ladder"
+mode = "hls_ladder"
+input = "source.mp4"
+output = "dist/hls"
 
-## Codec Comparison
+[video]
+codec = "libx264"
+pixel_format = "yuv420p"
+preset = "medium"
+profile = "high"
 
-| Codec | Efficiency | Speed | Max Bitrate | Best For |
-|-------|------------|-------|-------------|----------|
-| H.264/AVC | 0.70 | 0.90 | 20 Mbps | Compatibility |
-| H.265/HEVC | 0.85 | 0.60 | 50 Mbps | 4K/UHD |
-| VP9 | 0.82 | 0.65 | 50 Mbps | Web/YouTube |
-| AV1 | 0.92 | 0.30 | 60 Mbps | Future-proof |
+[audio]
+codec = "aac"
+sample_rate = 48000
+channels = 2
 
-## Quality Presets
+[hls]
+segment_duration = 6
+gop_seconds = 2
+fps = 30
+playlist_type = "vod"
+master_playlist = "master.m3u8"
+variant_playlist_pattern = "v%v/index.m3u8"
+segment_pattern = "v%v/seg_%03d.ts"
 
-| Preset | Profile | CRF | Preset | Audio | Use Case |
-|--------|---------|-----|--------|-------|----------|
-| Web | main 4.0 | 23 | fast | AAC 128k | Streaming, progressive download |
-| Mobile | baseline 3.0 | 26 | veryfast | AAC 96k | Low bandwidth, battery-friendly |
-| Archive | high 5.1 | 18 | slow | FLAC 320k | Lossless preservation |
-| Broadcast | high 4.2 | 16 | medium | AAC 256k | Broadcast-spec compliant |
-| Social | main 3.1 | 24 | fast | AAC 128k | YouTube, Instagram, TikTok |
+[[hls.renditions]]
+name = "1080p"
+height = 1080
+video_bitrate_kbps = 5000
+audio_bitrate_kbps = 192
 
-## Quality Prediction
+[[hls.renditions]]
+name = "720p"
+height = 720
+video_bitrate_kbps = 2800
+audio_bitrate_kbps = 128
 
-### VMAF Grades
+[[hls.renditions]]
+name = "480p"
+height = 480
+video_bitrate_kbps = 1400
+audio_bitrate_kbps = 96
+```
 
-| VMAF Score | Grade | Description |
-|------------|-------|-------------|
-| 90–100 | Excellent | Visually lossless |
-| 80–89 | Good | High quality, minor artifacts |
-| 70–79 | Fair | Acceptable, some visible issues |
-| 50–69 | Below Average | Noticeable degradation |
-| <50 | Poor | Significant quality loss |
-
-### PSNR Estimation
-
-Calculated from SSIM: `PSNR = -10 × log₁₀(1 - SSIM)`
-
-## Format Compatibility
-
-| Format | Browser | iOS | Android | Streaming |
-|--------|---------|-----|---------|-----------|
-| MP4 (H.264/AAC) | Native | Native | Native | HLS/DASH |
-| WebM (VP9/Opus) | Chrome/Firefox | No | Limited | No |
-| MKV (Universal) | No | No | Native | No |
-| HLS (fMP4) | Safari/Chrome | Native | Native | Adaptive |
-
-## Environment Variables
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `PORT` | No | `8080` | Server port |
-| `OPENAI_API_KEY` | No | — | OpenAI API key (optional for metadata) |
-
-## Testing
+Validate and export a ready-to-run shell script:
 
 ```bash
-npm test
+ffmpeg-plan validate hls.toml --strict
+ffmpeg-plan plan hls.toml --format script --multiline > encode_hls.sh
+```
+
+### Example 3: Catch Misconfigured Profiles Early
+
+```bash
+ffmpeg-plan validate broken.json
+```
+
+```text
+Profile: broken (mode: hls_ladder)
+Validation: FAIL (2 error(s), 1 warning(s))
+  [ERROR] INCOMPATIBLE_VIDEO_CODEC (video.codec): Video codec 'libvpx-vp9' is not compatible with container 'hls'.
+         Fix: Use one of: h264, hevc, libx264, libx265.
+  [ERROR] HLS_GOP_MISALIGNED (hls.gop_seconds): GOP duration (4.0s) does not evenly divide HLS segment_duration (6.0s); segment cuts will drift across variants.
+         Fix: Choose a gop_seconds that evenly divides 6s (for example, 2s for 6s segments, or equal to segment_duration).
+  [WARNING] NON_MONOTONIC_LADDER (hls.renditions): Higher resolution rendition '1080p' (1080p, 2000 kbps) does not exceed lower rendition '720p' (720p, 3000 kbps).
+         Fix: Ensure video bitrates increase strictly with resolution across the ladder.
+```
+
+### Example 4: Explain Any Raw FFmpeg Command
+
+```bash
+ffmpeg-plan explain -- ffmpeg -ss 00:01:00 -i clip.mp4 -vf scale=-2:720 -c:v libx264 -crf 20 out.mp4
+```
+
+## Supported Profile Modes
+
+| Mode | Purpose | Key Checks and Generated Pipeline |
+| --- | --- | --- |
+| `hls_ladder` | Multi-rendition adaptive HLS encoding | `split` + `scale=-2:H` `filter_complex`, aligned `-g`/`-keyint_min`/`-sc_threshold 0`/`-force_key_frames`, `-var_stream_map`, master playlist, monotonic ladder check |
+| `web_mp4` | Progressive web MP4 or WebM output | Codec/container check (`libx264`/`aac` in MP4, `libvpx-vp9`/`libopus` in WebM), even-dimension scaling, `-movflags +faststart`, CRF/VBV bounds |
+| `lossless_trim` | Stream-copy clip extraction | Timestamp syntax and ordering, fast input-seeking `-ss`/`-to` before `-i`, `-c copy`, `-avoid_negative_ts make_zero` |
+| `loudness_norm` | EBU R128 loudness normalization | Single-pass or 2-pass `loudnorm` (Pass 1 JSON analysis + Pass 2 linear normalization), LUFS/dBTP/LRA range checks |
+| `thumbnail_strip` | Contact sheet / sprite image | `fps=1/N,scale=W:-2,tile=CxR`, `-frames:v 1`, JPEG/PNG/WebP quality validation |
+| `preview_clip` | Animated GIF or WebP preview | GIF `split` + `palettegen` + `paletteuse` with dither control; WebP `libwebp` quality and compression controls |
+
+## CLI Reference
+
+| Subcommand | Description | Key Flags |
+| --- | --- | --- |
+| `ffmpeg-plan plan [profile]` | Validate a profile and emit FFmpeg command(s) | `--preset <name>`, `--input`, `--output`, `--shell {posix,powershell}`, `--format {text,command,json,script}`, `--json`, `--multiline`, `--explain`, `--strict` |
+| `ffmpeg-plan validate [profile]` | Run validation checks only | `--preset <name>`, `--json`, `--strict`, `--profile-format {json,toml}` |
+| `ffmpeg-plan presets` | List or display built-in presets | `--show <name>`, `--format {toml,json}` |
+| `ffmpeg-plan init <preset>` | Scaffold a starter JSON or TOML profile | `--format {toml,json}`, `--out <path>` |
+| `ffmpeg-plan explain` | Explain raw FFmpeg CLI flags | `--cmd "<command>"`, `--json`, `-- <ffmpeg tokens...>` |
+
+### Exit Codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Validation passed and command succeeded |
+| `1` | Validation failed (errors found, or warnings under `--strict`) |
+| `2` | Invalid CLI usage, missing file, or malformed JSON/TOML profile |
+
+## Development and Testing
+
+```bash
+ruff format --check src tests
+ruff check src tests
+pytest -q
 ```
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
+MIT License. See [LICENSE](LICENSE).
